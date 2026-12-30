@@ -43,24 +43,33 @@ async function findNode(pred){for(let i=0;i<7;i++){try{const nodes=nodeList(dump
   assert.equal(await page.locator('#tipOut').inputValue(),'14.00');
   await page.locator('#save').click({timeout:30000});assert.equal(await page.locator('#monthNet').textContent(),'$131.00');assert.equal(await page.locator('#monthRate').textContent(),'$21.83');const shifts=await read();assert.equal(shifts.length,1);
   console.log('PASS real Android shift math and storage');
+  async function waitForFreshDialog(from,predicate,label){
+   for(let i=0;i<30;i++){const fresh=dialogs.slice(from);if(fresh.some(predicate))return;const error=fresh.find(x=>/Could not |Finish or cancel/.test(x));if(error)throw Error(label+': '+error);await sleep(1000)}
+   throw Error(label+' missing new result; dialogs='+JSON.stringify(dialogs.slice(from)));
+  }
   async function saveFile(selector,expected){
+   const before=dialogs.length;
    await page.locator(selector).click({timeout:30000});await sleep(1500);
    const save=await findNode(n=>n.text==='Save'||n.rid?.endsWith(':id/button1')&&n.text?.toUpperCase()==='SAVE');tap(save);
-   for(let i=0;i<15;i++){if(dialogs.at(-1)==='Export saved successfully.')break;await sleep(1500)}
-   assert.equal(dialogs.at(-1),'Export saved successfully.');const files=adb('shell','find','/sdcard/Download','/sdcard/Documents','-name',expected,'-type','f','2>/dev/null','||','true');assert.ok(files.includes(expected),files);return files.split('\n').find(x=>x.endsWith(expected));
+   await waitForFreshDialog(before,x=>x==='Export saved successfully.',expected);
+   const files=adb('shell','find','/sdcard/Download','/sdcard/Documents','-name',expected,'-type','f','2>/dev/null','||','true');
+   const paths=files.split('\n').filter(x=>x.endsWith('/'+expected));assert.equal(paths.length,1,'Expected one new output: '+files);
+   const contents=adb('shell','cat',paths[0]);assert.ok(contents.length>0,'Output empty after fresh success: '+expected);return contents;
   }
-  let file=await saveFile('#backup','tip-jar-backup.json');const json=JSON.parse(adb('shell','cat',file));assert.deepEqual(json.shifts,shifts);console.log('PASS native Android JSON Save As and actual output bytes');
-  file=await saveFile('#export','tip-jar-shifts.csv');const csv=adb('shell','cat',file);assert.ok(csv.includes('"131"'));assert.ok(csv.includes('QA only'));console.log('PASS native Android CSV Save As and actual output bytes');
+  const json=JSON.parse(await saveFile('#backup','tip-jar-backup.json'));assert.equal(json.app,'littlewins-tipjar');assert.equal(json.version,1);assert.deepEqual(json.shifts,shifts);console.log('PASS native Android JSON Save As and actual output bytes');
+  const csv=await saveFile('#export','tip-jar-shifts.csv');
+  const quote=row=>row.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',');
+  const expectedCsv=[quote(['Date','Hours','Cash tips','Card tips','Tip out','Tip in','Gross tips','Net tips','Net tips per hour','Base hourly wage','Estimated base wages','Combined gross','Notes']),quote([shifts[0].date,6,40,100,14,5,140,131,'21.83',4,24,155,'QA only'])].join('\n');
+  assert.equal(csv.replace(/\r\n/g,'\n'),expectedCsv,'Synthetic CSV output must match every header and value');console.log('PASS native Android CSV Save As and actual output bytes');
+  const beforeCancel=dialogs.length;
   await page.locator('#backup').click({timeout:30000});await findNode(n=>n.text==='Save');adb('shell','input','keyevent','4');
-  for(let i=0;i<15;i++){if(dialogs.at(-1)?.startsWith('Export cancelled'))break;await sleep(1500)}
-  assert.ok(dialogs.at(-1)?.startsWith('Export cancelled'));assert.deepEqual(await read(),shifts);console.log('PASS cancel native picker preserves shift');
+  await waitForFreshDialog(beforeCancel,x=>x.startsWith('Export cancelled'),'Cancel backup');assert.deepEqual(await read(),shifts);console.log('PASS cancel native picker preserves shift');
   await page.locator('#add').click({timeout:30000});
-  await page.locator('#hoursInput').fill('2');await page.locator('#cash').fill('20');await page.locator('#save').click({timeout:30000});
-  assert.equal((await read()).length,2);
+  await page.locator('#hoursInput').fill('2');await page.locator('#cash').fill('20');await page.locator('#save').click({timeout:30000});assert.equal((await read()).length,2);
+  const beforeRestore=dialogs.length;
   await page.locator('#restore').click({timeout:30000});
   const backupFile=await findNode(n=>n.text==='tip-jar-backup.json');tap(backupFile);
-  for(let i=0;i<15;i++){if(dialogs.at(-1)==='Backup restored successfully.')break;await sleep(1500)}
-  assert.equal(dialogs.at(-1),'Backup restored successfully.');assert.deepEqual(await read(),shifts);
+  await waitForFreshDialog(beforeRestore,x=>x==='Backup restored successfully.','Restore');assert.ok(dialogs.slice(beforeRestore).some(x=>x.startsWith('Replace all current shifts')));assert.deepEqual(await read(),shifts);
   console.log('PASS native Android restore selection replaced synthetic shifts with saved backup');
   console.log('Remaining: native invalid file and insets visual check');
  }finally{if(device)await device.close().catch(()=>{});}
