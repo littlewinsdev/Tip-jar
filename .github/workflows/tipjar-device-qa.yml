@@ -49,10 +49,18 @@ jobs:
       - name: Build isolated Android QA APK
         working-directory: android
         run: gradle --no-daemon :app:assembleQa
-      - name: Run synthetic device smoke (native picker controls)
+      - name: Run synthetic device smoke plus privacy, icon and visual checks
         run: |
           set -euo pipefail
           npm install --no-save --ignore-scripts playwright@1.62.1
+          python3 -m venv "$RUNNER_TEMP/tipjar-image"
+          "$RUNNER_TEMP/tipjar-image/bin/python" -m pip install --disable-pip-version-check --no-cache-dir Pillow==11.3.0
+          export QA_IMAGE_PYTHON="$RUNNER_TEMP/tipjar-image/bin/python"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging android/app/build/outputs/apk/qa/app-qa.apk > "$RUNNER_TEMP/tipjar-badging.txt"
+          grep -E "^application:.*icon='[^']+'" "$RUNNER_TEMP/tipjar-badging.txt"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump xmltree android/app/build/outputs/apk/qa/app-qa.apk AndroidManifest.xml > "$RUNNER_TEMP/tipjar-manifest.txt"
+          grep -F 'android:icon' "$RUNNER_TEMP/tipjar-manifest.txt"
+          grep -F 'android:roundIcon' "$RUNNER_TEMP/tipjar-manifest.txt"
           test -s "$ANDROID_AVD_HOME/tipjar-qa.ini"
           test -s "$ANDROID_AVD_HOME/tipjar-qa.avd/config.ini"
           emulator -list-avds | grep -Fx tipjar-qa
