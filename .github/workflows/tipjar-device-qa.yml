@@ -11,6 +11,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -19,12 +21,17 @@ jobs:
         with:
           gradle-version: '8.11.1'
           cache-disabled: true
-      - name: Verify hardware acceleration and SDK
+      - name: Verify hardware acceleration
         run: |
           set -eux
           test -c /dev/kvm
           sudo chmod 666 /dev/kvm
-          sdkmanager --install "platform-tools" "emulator" "platforms;android-36" "build-tools;35.0.0" "system-images;android-36;default;x86_64"
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools emulator platforms;android-36 build-tools;35.0.0 system-images;android-36;default;x86_64'
+      - name: Prepare isolated AVD
+        run: |
+          set -eux
           printf 'no\n' | avdmanager create avd --force --name tipjar-qa --package "system-images;android-36;default;x86_64"
           emulator -accel-check
       - name: Build isolated Android QA APK
