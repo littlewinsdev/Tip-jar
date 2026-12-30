@@ -1,0 +1,47 @@
+name: Tip Jar isolated Android device QA
+on:
+  push:
+    branches: ['qa/tipjar-android-device']
+    paths: ['.github/workflows/tipjar-device-qa.yml']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+          cache-disabled: true
+      - name: Verify hardware acceleration and SDK
+        run: |
+          set -eux
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+          sdkmanager --install "platform-tools" "emulator" "platforms;android-36" "build-tools;35.0.0" "system-images;android-36;default;x86_64"
+          printf 'no\n' | avdmanager create avd --force --name tipjar-qa --package "system-images;android-36;default;x86_64"
+          emulator -accel-check
+      - name: Build isolated Android QA APK
+        working-directory: android
+        run: gradle --no-daemon :app:assembleQa
+      - name: Run synthetic device smoke
+        run: |
+          set -euo pipefail
+          npm install --no-save --ignore-scripts playwright@1.62.1
+          adb start-server
+          emulator -avd tipjar-qa -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader_indirect -accel on -port 5554 > "$RUNNER_TEMP/tipjar-emulator.log" 2>&1 &
+          emu=$!
+          trap 'kill "$emu" 2>/dev/null || true; adb kill-server || true' EXIT
+          for i in $(seq 1 60); do
+            if ! kill -0 "$emu" 2>/dev/null; then echo "Emulator stopped"; tail -20 "$RUNNER_TEMP/tipjar-emulator.log"; exit 1; fi
+            if [ "$(timeout 5 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then break; fi
+            sleep 5
+          done
+          test "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" = "1"
+          node qa/android-qa.cjs
