@@ -32,6 +32,10 @@ jobs:
       - name: Prepare isolated AVD
         run: |
           set -eux
+          test -x "$ANDROID_HOME/emulator/emulator"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          printf '%s\n' "$ANDROID_HOME/emulator" "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
           printf 'no\n' | avdmanager create avd --force --name tipjar-qa --package "system-images;android-36;default;x86_64"
           emulator -accel-check
       - name: Build isolated Android QA APK
