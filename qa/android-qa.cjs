@@ -1,4 +1,4 @@
-const {chromium}=require('playwright');
+const {_android}=require('playwright');
 const {execFileSync}=require('child_process'), assert=require('assert/strict'),fs=require('fs');
 const serial='emulator-5554', pkg='com.littlewinsdev.tipjar.qa';
 const adb=(...args)=>execFileSync('adb',['-s',serial,...args],{encoding:'utf8',timeout:90000}).trim();
@@ -8,22 +8,31 @@ function nodeList(xml){return [...xml.matchAll(/<node\b[^>]*>/g)].map(m=>m[0]).m
 function tap(node){const m=node.bounds.match(/\[(\d+),(\d+)\]\[(\d+),(\d+)\]/);adb('shell','input','tap',String(Math.floor((+m[1]+ +m[3])/2)),String(Math.floor((+m[2]+ +m[4])/2)))}
 async function findNode(pred){for(let i=0;i<7;i++){try{const nodes=nodeList(dump()),n=nodes.find(pred);if(n)return n;console.log('Observed fields:',nodes.filter(x=>x.text||x.desc).map(x=>x.text||x.desc).join(' | ').slice(0,800));}catch(e){console.log('UI not idle:',e.message)}await sleep(2500)}throw Error('Expected native UI control not visible')}
 (async()=>{
- let browser;
+ let device;
  try {
   console.log('Device API',adb('shell','getprop','ro.build.version.sdk'));
   assert.equal(adb('shell','getprop','ro.build.version.sdk'),'36');
   console.log(adb('install','-r','android/app/build/outputs/apk/qa/app-qa.apk'));
   adb('shell','input','keyevent','224');adb('shell','wm','dismiss-keyguard');
-  adb('shell','am','start','-n',pkg+'/com.littlewinsdev.tipjar.MainActivity');
-  let pid='';
-  for(let i=0;i<30&&!pid;i++){try{pid=adb('shell','pidof',pkg)}catch{};if(!pid)await sleep(2000)}
-  assert.ok(pid);
-  for(let i=0;i<15&&!browser;i++){try{adb('forward','tcp:9227','localabstract:webview_devtools_remote_'+pid);browser=await chromium.connectOverCDP('http://127.0.0.1:9227',{timeout:10000})}catch(e){await sleep(2000)}}
-  assert.ok(browser,'WebView debug endpoint absent');
+  console.log('Launch:',adb('shell','am','start','-W','-n',pkg+'/com.littlewinsdev.tipjar.MainActivity'));
+  console.log('WebView provider:',adb('shell','dumpsys','webviewupdate'));
+  device=(await _android.devices()).find(d=>d.serial()===serial);
+  assert.ok(device,'Isolated Android virtual device not found');
   let page;
-  for(let i=0;i<20&&!page;i++){page=browser.contexts().flatMap(c=>c.pages()).find(p=>p.url().includes('appassets.androidplatform.net'));if(!page)await sleep(1500)}
-  assert.ok(page,'QA local page not loaded');
-  await page.waitForSelector('#add',{timeout:60000});
+  try {
+    const webView=await device.webView({pkg},{timeout:90000});
+    console.log('QA WebView package:',webView.pkg(),'PID:',webView.pid());
+    assert.equal(webView.pkg(),pkg);
+    page=await webView.page();
+    await page.waitForURL('https://appassets.androidplatform.net/assets/index.html',{timeout:60000});
+    await page.waitForSelector('#add',{timeout:60000});
+  } catch(e) {
+    console.error('WebView attachment failed:',e.message);
+    try{console.log('Activity:',adb('shell','dumpsys','activity','activities').split('\n').filter(x=>x.includes('mResumedActivity')||x.includes('topResumedActivity')).join('\n'))}catch{}
+    try{console.log('WebView debug sockets:',adb('shell','cat','/proc/net/unix').split('\n').filter(x=>x.includes('webview_devtools_remote')).join('\n'))}catch{}
+    try{console.log('Isolated emulator crashes:',adb('logcat','-d','-b','crash','-t','100'))}catch{}
+    throw e;
+  }
   assert.ok(page.url().startsWith('https://appassets.androidplatform.net/assets/'));
   console.log('PASS isolated QA page loads on Android 16');
   const dialogs=[];let accept=true;page.on('dialog',async d=>{dialogs.push(d.message());if(d.type()==='confirm'&&!accept)await d.dismiss();else await d.accept()});
@@ -54,5 +63,5 @@ async function findNode(pred){for(let i=0;i<7;i++){try{const nodes=nodeList(dump
   assert.equal(dialogs.at(-1),'Backup restored successfully.');assert.deepEqual(await read(),shifts);
   console.log('PASS native Android restore selection replaced synthetic shifts with saved backup');
   console.log('Remaining: native invalid file and insets visual check');
- }finally{if(browser)await browser.close().catch(()=>{});try{adb('forward','--remove','tcp:9227')}catch{}}
+ }finally{if(device)await device.close().catch(()=>{});}
 })().catch(e=>{console.error(e);process.exitCode=1});
