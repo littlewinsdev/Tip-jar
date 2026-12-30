@@ -5,7 +5,7 @@ const path=require('path'),os=require('os');
 const adb=(...args)=>execFileSync('adb',['-s',serial,...args],{encoding:'utf8',timeout:90000}).trim();
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 function dump(){adb('shell','uiautomator','dump','/sdcard/window.xml');return adb('shell','cat','/sdcard/window.xml')}
-function nodeList(xml){return [...xml.matchAll(/<node\b[^>]*>/g)].map(m=>m[0]).map(s=>{const val=k=>(s.match(new RegExp(k+'="([^"]*)"'))||[])[1];return {text:val('text'),desc:val('content-desc'),rid:val('resource-id'),bounds:val('bounds')}})}
+function nodeList(xml){return [...xml.matchAll(/<node\b[^>]*>/g)].map(m=>m[0]).map(s=>{const val=k=>(s.match(new RegExp(k+'="([^"]*)"'))||[])[1];return {text:val('text'),desc:val('content-desc'),rid:val('resource-id'),cls:val('class'),pkg:val('package'),bounds:val('bounds')}})}
 function tap(node){const m=node.bounds.match(/\[(\d+),(\d+)\]\[(\d+),(\d+)\]/);adb('shell','input','tap',String(Math.floor((+m[1]+ +m[3])/2)),String(Math.floor((+m[2]+ +m[4])/2)))}
 async function findNode(pred){for(let i=0;i<7;i++){try{const nodes=nodeList(dump()),n=nodes.find(pred);if(n)return n;console.log('Observed fields:',nodes.filter(x=>x.text||x.desc).map(x=>x.text||x.desc).join(' | ').slice(0,800));}catch(e){console.log('UI not idle:',e.message)}await sleep(2500)}throw Error('Expected native UI control not visible')}
 (async()=>{
@@ -97,6 +97,8 @@ async function findNode(pred){for(let i=0;i<7;i++){try{const nodes=nodeList(dump
   tap(invalidFile);
   await waitForFreshDialog(beforeInvalid,x=>x.startsWith('Could not restore:'),'Invalid backup');
   assert.deepEqual(await read(),shifts);console.log('PASS native invalid backup rejected with all shifts preserved');
+  // A WebView CDP alert can be acknowledged while its native dialog is still drawn. Dismiss only the exact synthetic invalid-backup alert if present.
+  for(let i=0;i<5;i++){const nodes=nodeList(dump());const alert=nodes.find(n=>n.text?.includes('Could not restore: Invalid Tip Jar backup'));if(!alert)break;const ok=nodes.find(n=>String(n.text||'').toUpperCase()==='OK');assert.ok(ok,'Synthetic invalid-backup alert has no OK control');tap(ok);await sleep(400)}
   await page.locator('#privacy-link').click({timeout:30000});
   await page.waitForURL('https://appassets.androidplatform.net/assets/privacy.html',{timeout:30000});
   assert.equal(await page.locator('h1').textContent(),'Tip Jar Privacy Policy');
@@ -117,15 +119,39 @@ async function findNode(pred){for(let i=0;i<7;i++){try{const nodes=nodeList(dump
    return page.evaluate(()=>({w:window.innerWidth,h:window.visualViewport?.height||window.innerHeight,offset:window.visualViewport?.offsetTop||0,focus:document.activeElement?.id,notes:(()=>{const r=document.getElementById('notes').getBoundingClientRect();return {top:r.top,bottom:r.bottom}})(),save:(()=>{const r=document.getElementById('save').getBoundingClientRect();return {top:r.top,bottom:r.bottom}})()}));
   }
   function imeShown(){return /mInputShown=true|mIsInputViewShown=true|mShowRequested=true/.test(adb('shell','dumpsys','input_method'));}
+  async function restartQA(){
+   adb('shell','am','force-stop',pkg);
+   console.log('Relaunch:',adb('shell','am','start','-W','-n',pkg+'/com.littlewinsdev.tipjar.MainActivity'));
+   const pid=Number(adb('shell','pidof',pkg).split(' ')[0]);
+   let fresh;
+   for(let i=0;i<10;i++){const v=await device.webView({pkg},{timeout:30000});if(v.pid()===pid){fresh=v;break}await sleep(1000)}
+   assert.ok(fresh,'Relaunched QA WebView missing');page=await fresh.page();await page.waitForURL('https://appassets.androidplatform.net/assets/index.html',{timeout:60000});await page.waitForSelector('#add');
+   assert.deepEqual(await read(),shifts);console.log('PASS native relaunch retains shift data');
+  }
+  async function nativeTapNotes(){
+   await page.locator('#notes').evaluate(el=>el.scrollIntoView({block:'center',behavior:'instant'}));await sleep(700);
+   const v=await findNode(n=>n.cls==='android.webkit.WebView'&&n.pkg===pkg&&n.bounds?.match(/\d/));
+   const b=v.bounds.match(/\[(\d+),(\d+)\]\[(\d+),(\d+)\]/);
+   assert.ok(b,'WebView screen bounds absent');
+   const q=await page.evaluate(()=>{const r=document.getElementById('notes').getBoundingClientRect();return {x:(r.left+r.right)/2,y:(r.top+r.bottom)/2,w:innerWidth,h:innerHeight}});
+   const scale=(+b[3]- +b[1])/q.w,x=Math.round(+b[1]+q.x*scale),y=Math.round(+b[2]+q.y*scale);
+   assert.ok(x>+b[1]&&x<+b[3]&&y>+b[2]&&y<+b[4],'Notes outside native WebView');
+   adb('shell','input','tap',String(x),String(y));
+  }
   async function checkLayout(label){
    adb('shell','settings','put','secure','show_ime_with_hard_keyboard','1');
+   const allImes=adb('shell','ime','list','-a','-s');
+   const current=adb('shell','settings','get','secure','default_input_method');
+   console.log('QA IME provider:',current,'Available:',allImes);
+   const latin=allImes.split('\n').find(x=>x.includes('com.android.inputmethod.latin'));
+   if(latin){adb('shell','ime','enable',latin);adb('shell','ime','set',latin);}
    await page.evaluate(()=>scrollTo(0,0));await sleep(500);capture(label+'-home');
    await page.locator('#add').click({timeout:30000});
    const before=await measure();
-   await page.locator('#notes').click({timeout:30000});
+   await nativeTapNotes();
    let after;
    for(let i=0;i<12;i++){await sleep(500);after=await measure();if(after.focus==='notes'&&(imeShown()||before.h-after.h>60))break}
-   if(!imeShown()&&before.h-after.h<=60){try{await page.locator('#notes').tap({timeout:5000})}catch{};await sleep(1500);after=await measure();}
+   if(!imeShown()&&before.h-after.h<=60){await nativeTapNotes();await sleep(1500);after=await measure();}
    await page.locator('#notes').evaluate(el=>el.scrollIntoView({block:'center'}));await sleep(700);after=await measure();
    capture(label+'-keyboard');
    console.log('QA_LAYOUT '+label+' '+JSON.stringify({before,after,imeShown:imeShown()}));
@@ -139,16 +165,13 @@ async function findNode(pred){for(let i=0;i<7;i++){try{const nodes=nodeList(dump
    await page.locator('#cancel').click({timeout:30000});
    assert.deepEqual(await read(),shifts);console.log('PASS '+label+' keyboard and save control visible, test edits cancelled');
   }
+  // Start visual checks from a fresh, persisted launch so no stale native dialog covers the screen.
+  await restartQA();
   await checkLayout('default');
-  await adb('shell','am','force-stop',pkg);
+  adb('shell','am','force-stop',pkg);
   adb('shell','wm','size','720x1280');adb('shell','wm','density','320');
   console.log('Compact device:',adb('shell','wm','size'),adb('shell','wm','density'));
-  console.log('Relaunch:',adb('shell','am','start','-W','-n',pkg+'/com.littlewinsdev.tipjar.MainActivity'));
-  const pid=Number(adb('shell','pidof',pkg).split(' ')[0]);
-  let compactWeb;
-  for(let i=0;i<10;i++){const v=await device.webView({pkg},{timeout:30000});if(v.pid()===pid){compactWeb=v;break}await sleep(1000)}
-  assert.ok(compactWeb,'Compact device WebView missing');page=await compactWeb.page();await page.waitForURL('https://appassets.androidplatform.net/assets/index.html',{timeout:60000});await page.waitForSelector('#add');
-  assert.deepEqual(await read(),shifts);console.log('PASS native relaunch retains shift data');
+  await restartQA();
   await checkLayout('compact');
   console.log('All functional and layout metrics complete; review actual synthetic screenshots separately.');
  }finally{if(device)await device.close().catch(()=>{});}

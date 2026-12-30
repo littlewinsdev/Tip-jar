@@ -49,7 +49,7 @@ jobs:
       - name: Build isolated Android QA APK
         working-directory: android
         run: gradle --no-daemon :app:assembleQa
-      - name: Run synthetic device smoke plus privacy, icon and visual checks
+      - name: Run synthetic device smoke with root insets and native keyboard taps
         run: |
           set -euo pipefail
           npm install --no-save --ignore-scripts playwright@1.62.1

@@ -3,6 +3,9 @@ package com.littlewinsdev.tipjar;
 import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Insets;
+import android.graphics.Color;
+import android.widget.FrameLayout;
+import android.view.WindowInsetsController;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -114,15 +117,26 @@ public class MainActivity extends Activity {
                 Collections.singleton(BuildConfig.PRIVATE_QA ? QA_ORIGIN : LIVE_ORIGIN), this::requestSave);
         }
         if(Build.VERSION.SDK_INT>=35) {
-            web.setOnApplyWindowInsetsListener((v,insets)-> {
+            // Keep the actual WebView bounds inside system bars, cutouts and IME.
+            // Padding the scrolling WebView itself can still draw content under navigation.
+            FrameLayout root=new FrameLayout(this);
+            root.setBackgroundColor(Color.rgb(25,59,55));
+            root.addView(web,new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,FrameLayout.LayoutParams.MATCH_PARENT));
+            root.setOnApplyWindowInsetsListener((v,insets)-> {
                 Insets safe=insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
                 v.setPadding(safe.left,safe.top,safe.right,safe.bottom);
-                return insets;
+                return WindowInsets.CONSUMED;
             });
+            setContentView(root);
+            WindowInsetsController controller=getWindow().getInsetsController();
+            if(controller!=null) controller.setSystemBarsAppearance(0,
+                WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            root.requestApplyInsets();
+        } else {
+            setContentView(web);
         }
-        setContentView(web);
         if(savedInstanceState==null || web.restoreState(savedInstanceState)==null) web.loadUrl(HOME);
-        web.requestApplyInsets();
     }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
         super.onActivityResult(requestCode,resultCode,data);
