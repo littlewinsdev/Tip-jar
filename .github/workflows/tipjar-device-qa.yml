@@ -46,10 +46,31 @@ jobs:
           test -s "$ANDROID_AVD_HOME/tipjar-qa.avd/config.ini"
           emulator -list-avds | grep -Fx tipjar-qa
           emulator -accel-check
-      - name: Build isolated Android QA APK
+      - name: Build isolated QA APK and unsigned normal release
         working-directory: android
-        run: gradle --no-daemon :app:assembleQa
-      - name: Run synthetic device smoke with root insets and native keyboard taps
+        run: gradle --no-daemon :app:assembleQa :app:assembleRelease :app:bundleRelease
+      - name: Verify unsigned normal release metadata and isolation
+        run: |
+          set -euo pipefail
+          apk=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          bundle=android/app/build/outputs/bundle/release/app-release.aab
+          test -s "$apk" && test -s "$bundle"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/tipjar-release-badging.txt"
+          cat "$RUNNER_TEMP/tipjar-release-badging.txt" | grep -E "^(package:|sdkVersion:|targetSdkVersion:|application:)"
+          grep -F "package: name='com.littlewinsdev.tipjar'" "$RUNNER_TEMP/tipjar-release-badging.txt"
+          grep -F "targetSdkVersion:'36'" "$RUNNER_TEMP/tipjar-release-badging.txt"
+          grep -F "sdkVersion:'26'" "$RUNNER_TEMP/tipjar-release-badging.txt"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt" dump xmltree "$apk" AndroidManifest.xml > "$RUNNER_TEMP/tipjar-release-manifest.txt"
+          grep -F 'android:usesCleartextTraffic' "$RUNNER_TEMP/tipjar-release-manifest.txt"
+          grep -F 'android:icon' "$RUNNER_TEMP/tipjar-release-manifest.txt"
+          if grep -E 'android:debuggable.*0xffffffff|android:debuggable.*0x1' "$RUNNER_TEMP/tipjar-release-manifest.txt"; then exit 1; fi
+          grep -R 'PRIVATE_QA = false' android/app/build/generated/source/buildConfig/release
+          if unzip -Z1 "$apk" | grep -E '^assets/(index.html|privacy.html|sw.js)$'; then exit 1; fi
+          if unzip -Z1 "$bundle" | grep -E '^base/assets/(index.html|privacy.html|sw.js)$'; then exit 1; fi
+          unzip -tq "$bundle"
+          sha256sum "$apk" "$bundle"
+          echo 'PASS normal unsigned package build without QA assets or debug manifest'
+      - name: Run synthetic device smoke with true IME and small logical screen
         run: |
           set -euo pipefail
           npm install --no-save --ignore-scripts playwright@1.62.1

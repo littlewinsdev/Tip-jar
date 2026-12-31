@@ -118,7 +118,7 @@ async function findNode(pred){for(let i=0;i<7;i++){try{const nodes=nodeList(dump
   async function measure(){
    return page.evaluate(()=>({w:window.innerWidth,h:window.visualViewport?.height||window.innerHeight,offset:window.visualViewport?.offsetTop||0,focus:document.activeElement?.id,notes:(()=>{const r=document.getElementById('notes').getBoundingClientRect();return {top:r.top,bottom:r.bottom}})(),save:(()=>{const r=document.getElementById('save').getBoundingClientRect();return {top:r.top,bottom:r.bottom}})()}));
   }
-  function imeShown(){return /mInputShown=true|mIsInputViewShown=true|mShowRequested=true/.test(adb('shell','dumpsys','input_method'));}
+  function imeShown(){return /mInputShown=true|mIsInputViewShown=true/.test(adb('shell','dumpsys','input_method'));}
   async function restartQA(){
    adb('shell','am','force-stop',pkg);
    console.log('Relaunch:',adb('shell','am','start','-W','-n',pkg+'/com.littlewinsdev.tipjar.MainActivity'));
@@ -150,13 +150,13 @@ async function findNode(pred){for(let i=0;i<7;i++){try{const nodes=nodeList(dump
    const before=await measure();
    await nativeTapNotes();
    let after;
-   for(let i=0;i<12;i++){await sleep(500);after=await measure();if(after.focus==='notes'&&(imeShown()||before.h-after.h>60))break}
-   if(!imeShown()&&before.h-after.h<=60){await nativeTapNotes();await sleep(1500);after=await measure();}
+   for(let i=0;i<12;i++){await sleep(500);after=await measure();if(after.focus==='notes'&&imeShown()&&before.h-after.h>60)break}
+   if(!imeShown()||before.h-after.h<=60){await nativeTapNotes();await sleep(2500);after=await measure();}
    await page.locator('#notes').evaluate(el=>el.scrollIntoView({block:'center'}));await sleep(700);after=await measure();
    capture(label+'-keyboard');
    console.log('QA_LAYOUT '+label+' '+JSON.stringify({before,after,imeShown:imeShown()}));
    assert.equal(after.focus,'notes','Notes input must have focus');
-   assert.ok(imeShown()||before.h-after.h>60,'Keyboard was not shown');
+   assert.ok(imeShown()&&before.h-after.h>60,'Actual keyboard view or reduced viewport was not shown');
    assert.ok(after.notes.top>=after.offset-5&&after.notes.bottom<=after.offset+after.h+5,'Focused notes input clipped by keyboard');
    adb('shell','input','keyevent','4');await sleep(900);
    await page.locator('#save').scrollIntoViewIfNeeded();await sleep(500);
@@ -166,8 +166,12 @@ async function findNode(pred){for(let i=0;i<7;i++){try{const nodes=nodeList(dump
    assert.deepEqual(await read(),shifts);console.log('PASS '+label+' keyboard and save control visible, test edits cancelled');
   }
   // Start visual checks from a fresh, persisted launch so no stale native dialog covers the screen.
+  adb('shell','am','force-stop',pkg);
+  // 320x640 dp, rendered at double physical resolution so LatinIME can draw normally.
+  adb('shell','wm','size','640x1280');adb('shell','wm','density','320');
+  console.log('Small device:',adb('shell','wm','size'),adb('shell','wm','density'));
   await restartQA();
-  await checkLayout('default');
+  await checkLayout('small');
   adb('shell','am','force-stop',pkg);
   adb('shell','wm','size','720x1280');adb('shell','wm','density','320');
   console.log('Compact device:',adb('shell','wm','size'),adb('shell','wm','density'));
